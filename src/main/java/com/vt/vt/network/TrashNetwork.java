@@ -3,7 +3,7 @@ package com.vt.vt.network;
 import com.vt.vt.cleaner.CleanupManager;
 import com.vt.vt.cleaner.SharedTrashInventory;
 import com.vt.vt.cleaner.TrashRollbackMenu;
-import com.vt.vt.client.ClientTrashNetworkHandler;
+import com.vt.vt.client.cleaner.ClientTrashNetworkHandler;
 import com.vt.vt.config.ConfigCommon;
 import io.netty.buffer.ByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;

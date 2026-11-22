@@ -1,7 +1,7 @@
 package com.vt.vt.mixin;
 
 import com.mojang.blaze3d.platform.InputConstants;
-import com.vt.vt.client.KeybindGuardManager;
+import com.vt.vt.client.keybind.KeybindGuardManager;
 
 import net.minecraft.client.KeyMapping;
 import org.spongepowered.asm.mixin.Mixin;

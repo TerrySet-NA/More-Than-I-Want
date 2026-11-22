@@ -1,6 +1,8 @@
 package com.vt.vt.client;
 
 import com.vt.vt.VTMod;
+import com.vt.vt.client.cleaner.TrashRollbackScreen;
+
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 

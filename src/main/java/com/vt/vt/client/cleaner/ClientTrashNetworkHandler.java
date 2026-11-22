@@ -1,4 +1,4 @@
-package com.vt.vt.client;
+package com.vt.vt.client.cleaner;
 
 import com.vt.vt.cleaner.TrashRollbackMenu;
 import com.vt.vt.network.TrashNetwork;

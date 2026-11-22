@@ -10,7 +10,7 @@ public class ConfigClient {
     public static final ModConfigSpec.BooleanValue HOLD_TO_TOGGLE_CATEGORY;
     public static final ModConfigSpec.BooleanValue USE_BLOCK_FACE;
     public static final ModConfigSpec.BooleanValue PREVENT_TOOL_BREAK;
-    public static final ModConfigSpec.BooleanValue SPAWN_BREAK_PARTICLES;
+    public static final ModConfigSpec.BooleanValue CHAIN_BREAK_EFFECTS;
     public static final ModConfigSpec.BooleanValue SINGLE_KEY_MODE;
     public static final ModConfigSpec.BooleanValue REVERSE_KEYS;
     public static final ModConfigSpec.IntValue MAX_CHAIN_BLOCKS;
@@ -40,9 +40,10 @@ public class ConfigClient {
                 .translation("vt.config.client.preventToolBreak")
                 .define("preventToolBreak", true);
 
-        SPAWN_BREAK_PARTICLES = builder
-                .translation("vt.config.client.spawnBreakParticles")
-                .define("spawnBreakParticles", false);
+        CHAIN_BREAK_EFFECTS = builder
+                .translation("vt.config.client.chainBreakEffects")
+                .comment("Enable combined break particles and break sound effects for chain mining")
+                .define("chainBreakEffects", false);
 
         SINGLE_KEY_MODE = builder
                 .translation("vt.config.client.singleKeyMode")
@@ -66,7 +67,7 @@ public class ConfigClient {
         AUTO_RESTORE_KEYBINDS = builder
                 .translation("vt.config.client.autoRestoreKeybinds")
                 .comment("Whether to automatically restore keybinds from vt_keybinds.json on game startup")
-                .define("autoRestoreKeybinds", true); // 預設為 false，可依需求改為 true
+                .define("autoRestoreKeybinds", true);
         builder.pop();
 
         SPEC = builder.build();

@@ -1,7 +1,7 @@
 package com.vt.vt.mixin;
 
-import com.vt.vt.client.TextEditScreen;
-import com.vt.vt.client.TooltipSelectionScreen;
+import com.vt.vt.client.translation.TextEditScreen;
+import com.vt.vt.client.translation.TooltipSelectionScreen;
 import com.vt.vt.util.TextOverrideManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;

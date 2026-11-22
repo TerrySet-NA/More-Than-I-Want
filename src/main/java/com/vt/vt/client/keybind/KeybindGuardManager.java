@@ -1,4 +1,4 @@
-package com.vt.vt.client;
+package com.vt.vt.client.keybind;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;

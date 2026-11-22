@@ -8,7 +8,10 @@
     "AccessorItemEntity",
     "MixinConfigValue", 
     "FixKaleidoscopeMillstoneMixin", 
-    "FixFabricAttachmentTaskMixin"
+    "FixFabricAttachmentTaskMixin", 
+    "MixinServerGamePacketListenerImpl",
+    "MixinMinecraftServer", 
+    "FixServerAnimationPlayerMixin"
   ],
   "client": [
     "FontMixin",
@@ -22,7 +25,8 @@
     "OptionsSubScreenAccessor",
     "AggressiveChunkUnloadMixin",
     "AccessorTooltip", 
-    "MixinNeoForgeValue"
+    "MixinNeoForgeValue", 
+    "MultiPlayerGameModeAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

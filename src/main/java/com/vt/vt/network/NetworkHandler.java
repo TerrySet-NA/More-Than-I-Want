@@ -3,21 +3,25 @@ package com.vt.vt.network;
 import com.vt.vt.VTMod;
 import com.vt.vt.chain.ChainMode;
 import com.vt.vt.chain.ChainSelector;
-import com.vt.vt.client.ClientVisuals;
+import com.vt.vt.client.chain.ClientChainInputHandler;
+import com.vt.vt.client.chain.ClientVisuals;
 import com.vt.vt.config.ConfigCommon;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -39,7 +43,8 @@ public class NetworkHandler {
         registrar.playToServer(PacketSyncState.TYPE, PacketSyncState.STREAM_CODEC, NetworkHandler::handleSyncState);
         registrar.playToServer(PacketRequestShape.TYPE, PacketRequestShape.STREAM_CODEC, NetworkHandler::handleRequestShape);
         registrar.playToClient(PacketSyncShape.TYPE, PacketSyncShape.STREAM_CODEC, NetworkHandler::handleSyncShape);
-        registrar.playToClient(PacketSpawnParticles.TYPE, PacketSpawnParticles.STREAM_CODEC, NetworkHandler::handleSpawnParticles);
+        registrar.playToClient(PacketChainFeedback.TYPE, PacketChainFeedback.STREAM_CODEC, NetworkHandler::handleChainFeedback);
+        registrar.playToClient(PacketInterruptMining.TYPE, PacketInterruptMining.STREAM_CODEC, NetworkHandler::handleInterruptMining);
     }
 
     private static void handleSyncState(PacketSyncState packet, IPayloadContext context) {
@@ -49,8 +54,10 @@ public class NetworkHandler {
                 ChainMode mode = ChainMode.values()[modeIdx];
 
                 PlayerChainState old = SERVER_STATES.get(player.getUUID());
-                BlockPos target = old != null ? old.cachedTarget() : null;
-                Set<BlockPos> shape = old != null ? old.cachedShape() : null;
+                boolean stateOrModeChanged = (old == null) || (old.isActive() != packet.isActive()) || (old.mode() != mode);
+
+                BlockPos target = stateOrModeChanged ? null : old.cachedTarget();
+                Set<BlockPos> shape = stateOrModeChanged ? Collections.emptySet() : old.cachedShape();
                 byte dx = old != null ? old.dx() : 0;
                 byte dy = old != null ? old.dy() : 0;
                 byte dz = old != null ? old.dz() : 0;
@@ -60,6 +67,19 @@ public class NetworkHandler {
                 SERVER_STATES.put(player.getUUID(), new PlayerChainState(
                     packet.isActive(), mode, packet.preventToolBreak(), maxCount, target, shape, dx, dy, dz
                 ));
+
+                if (stateOrModeChanged) {
+                    BlockPos abortPos = (old != null && old.cachedTarget() != null) ? old.cachedTarget() : player.blockPosition();
+                    player.gameMode.handleBlockBreakAction(
+                        abortPos,
+                        ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK,
+                        Direction.UP,
+                        player.level().getMaxBuildHeight(),
+                        0
+                    );
+                    player.serverLevel().destroyBlockProgress(player.getId(), abortPos, -1);
+                    PacketDistributor.sendToPlayer(player, new PacketInterruptMining());
+                }
             }
         });
     }
@@ -84,7 +104,6 @@ public class NetworkHandler {
                 byte safeDy = (byte) Math.max(-1, Math.min(1, packet.dy()));
                 byte safeDz = (byte) Math.max(-1, Math.min(1, packet.dz()));
 
-                // 單次提取微觀相對座標，保證放置預覽與實體判定的精確性
                 Vec3 eye = player.getEyePosition();
                 Vec3 look = player.getLookAngle();
                 double reach = player.blockInteractionRange();
@@ -122,11 +141,14 @@ public class NetworkHandler {
         context.enqueueWork(() -> ClientVisuals.receiveSyncShape(packet.blocks()));
     }
     
-    private static void handleSpawnParticles(PacketSpawnParticles packet, IPayloadContext context) {
-        context.enqueueWork(() -> ClientVisuals.receiveSpawnParticles(packet.blocks(), packet.stateId()));
+    private static void handleChainFeedback(PacketChainFeedback packet, IPayloadContext context) {
+        context.enqueueWork(() -> ClientVisuals.receiveChainFeedback(packet.originPos(), packet.blocks(), packet.stateId()));
     }
 
-    // 監聽玩家離線事件，徹底消除玩家斷線造成的記憶體洩漏
+    private static void handleInterruptMining(PacketInterruptMining packet, IPayloadContext context) {
+        context.enqueueWork(ClientChainInputHandler::onServerInterruptMining);
+    }
+
     @EventBusSubscriber(modid = VTMod.MODID, bus = EventBusSubscriber.Bus.GAME)
     public static class ForgeBusEvents {
         @SubscribeEvent

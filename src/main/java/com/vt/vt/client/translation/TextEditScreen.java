@@ -1,4 +1,4 @@
-package com.vt.vt.client;
+package com.vt.vt.client.translation;
 
 import com.vt.vt.translation.LanguageHotInjector;
 import com.vt.vt.translation.TranslationExporter;

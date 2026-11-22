@@ -1,4 +1,4 @@
-package com.vt.vt.client;
+package com.vt.vt.client.chain;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
@@ -17,6 +17,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.SoundType;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
@@ -46,14 +50,31 @@ public class ClientVisuals {
         cachedBoundaryEdges = extractBoundaryEdges(cachedBlocks);
     }
 
-    public static void receiveSpawnParticles(List<BlockPos> blocks, int stateId) {
+    public static void receiveChainFeedback(BlockPos originPos, List<BlockPos> blocks, int stateId) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null || !ConfigClient.SPAWN_BREAK_PARTICLES.get()) {
+        if (mc.level == null || !ConfigClient.CHAIN_BREAK_EFFECTS.get()) {
             return;
         }
 
+        BlockState state = Block.stateById(stateId);
+        if (state.isAir()) {
+            return;
+        }
+
+        SoundType soundType = state.getSoundType(mc.level, originPos, mc.player);
+        mc.level.playLocalSound(
+                originPos.getX() + 0.5,
+                originPos.getY() + 0.5,
+                originPos.getZ() + 0.5,
+                soundType.getBreakSound(),
+                SoundSource.BLOCKS,
+                (soundType.getVolume() + 1.0F) / 2.0F,
+                soundType.getPitch() * 0.85F,
+                false
+        );
+
         for (BlockPos pos : blocks) {
-            mc.level.levelEvent(2001, pos, stateId);
+            mc.particleEngine.destroy(pos, state);
         }
     }
 
@@ -84,7 +105,6 @@ public class ClientVisuals {
             return;
         }
 
-        // 快速短路：未啟用或無邊界資料時，立即退出，完全不佔用任何 CPU/GPU 資源
         if (!ClientChainInputHandler.isActive || cachedBoundaryEdges.isEmpty()) {
             return;
         }
@@ -132,9 +152,6 @@ public class ClientVisuals {
         poseStack.popPose();
     }
 
-    /**
-     * 高效邊界萃取：使用 LongOpenHashSet 達成 0 BlockPos 物件分配
-     */
     private static Set<Edge> extractBoundaryEdges(Set<BlockPos> blockSet) {
         LongSet posLookup = new LongOpenHashSet(blockSet.size());
         Set<Edge> candidates = new HashSet<>(blockSet.size() * 12);
@@ -172,7 +189,6 @@ public class ClientVisuals {
         boolean in00, in01, in10, in11;
         int x = edge.x(), y = edge.y(), z = edge.z();
 
-        // 零物件分配：直接以 long 雜湊查詢相鄰 4 格
         if (edge.axis() == 0) {
             in00 = set.contains(BlockPos.asLong(x, y - 1, z - 1));
             in01 = set.contains(BlockPos.asLong(x, y - 1, z));

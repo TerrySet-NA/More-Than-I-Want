@@ -17,6 +17,7 @@ import com.vt.vt.network.TrashNetwork;
 import com.vt.vt.network.UploadAndDistributePayload;
 import com.vt.vt.player.DeathDropEvent;
 import com.vt.vt.player.InventoryCleaner;
+import com.vt.vt.test.TestBombardCommand;
 import com.vt.vt.util.TextOverrideManager;
 
 import net.minecraft.core.registries.Registries;
@@ -153,5 +154,6 @@ public class VTMod {
 
     private void onRegisterCommands(RegisterCommandsEvent event) {
         VTCommandRegistry.register(event.getDispatcher());
+        TestBombardCommand.register(event.getDispatcher());
     }
 }

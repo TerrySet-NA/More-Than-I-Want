@@ -1,4 +1,4 @@
-package com.vt.vt.client;
+package com.vt.vt.client.keybind;
 
 import com.vt.vt.VTMod;
 import com.vt.vt.mixin.OptionsSubScreenAccessor;

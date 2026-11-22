@@ -26,12 +26,14 @@ public class VTMixinPlugin implements IMixinConfigPlugin {
     private static final String FORGE_CONFIG_API_PORT_MOD_ID = "forgeconfigapiport";
     private static final String TARGET_COOKERY_MOD_ID = "kaleidoscope_cookery";
     private static final String TARGET_COMPAT_MOD_ID = "kaleidoscope_compat";
+    private static final String TARGET_BFB_MOD_ID = "block_factorys_bosses";
 
     // 完全匹配的目標 Jar 檔名
     private static final String TARGET_CONFIGURED_FILE = "configured-neoforge-1.21.1-2.6.3.jar";
     private static final String TARGET_FORGE_FILE = "ForgeConfigAPIPort-v21.1.6-1.21.1-NeoForge.jar";
     private static final String TARGET_COOKERY_FILE = "kaleidoscopecookery-1.6.0-neoforge+mc1.21.1.jar";
     private static final String TARGET_COMPAT_FILE = "kaleidoscope_compat-2.9.7-neoforge+mc1.21.1-Patch.jar";
+    private static final String TARGET_BFB_FILE = "block_factorys_bosses-2.1.2-neo-1.21.1.jar";
 
     private static final String TARGET_MILLSTONE_CLASS = "com.github.ysbbbbbb.kaleidoscopecookery.blockentity.kitchen.MillstoneBlockEntity";
 
@@ -73,7 +75,35 @@ public class VTMixinPlugin implements IMixinConfigPlugin {
             return shouldApplyMillstoneHotfix();
         }
 
+        if (mixinClassName.contains("FixServerAnimationPlayerMixin")) {
+            return shouldApplyBfbAnimationHotfix();
+        }
+
         return true;
+    }
+
+    /**
+     * 🎯 針對 block_factorys_bosses 的 ServerAnimationPlayer NPE 修復（精確比對 2.1.2 版本 Jar）
+     */
+    private boolean shouldApplyBfbAnimationHotfix() {
+        Optional<? extends ModInfo> bfbOpt = FMLLoader.getLoadingModList().getMods().stream()
+                .filter(mod -> mod.getModId().equals(TARGET_BFB_MOD_ID))
+                .findFirst();
+
+        if (bfbOpt.isEmpty()) {
+            return false;
+        }
+
+        String bfbFile = bfbOpt.get().getOwningFile().getFile().getFileName();
+        boolean isTargetBfb = TARGET_BFB_FILE.equalsIgnoreCase(bfbFile);
+
+        if (isTargetBfb) {
+            LOGGER.info("[VT-Compat] Target block_factorys_bosses detected [{}]. Applying FixServerAnimationPlayerMixin safely.", bfbFile);
+            return true;
+        }
+
+        LOGGER.info("[VT-Compat] block_factorys_bosses file mismatch (Found: {}, Expected: {}). Skipping hotfix.", bfbFile, TARGET_BFB_FILE);
+        return false;
     }
 
     private boolean shouldApplyFabricAttachmentsFix() {

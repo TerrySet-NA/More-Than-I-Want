@@ -1,7 +1,9 @@
-package com.vt.vt.client;
+package com.vt.vt.client.cleaner;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.vt.vt.VTMod;
+import com.vt.vt.client.translation.ClientTranslationInputHandler;
+import com.vt.vt.client.translation.ClientTranslationInputHandler.JeiCompat;
 import com.vt.vt.network.CleanNbtPayload;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;

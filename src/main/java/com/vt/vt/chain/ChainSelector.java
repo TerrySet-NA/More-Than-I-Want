@@ -3,7 +3,6 @@ package com.vt.vt.chain;
 import com.vt.vt.config.ConfigCommon;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
@@ -39,14 +38,10 @@ public class ChainSelector {
             boolean offIsBlock = !off.isEmpty() && off.getItem() instanceof BlockItem;
             if (mainIsBlock) return Math.min(configMax, main.getCount());
             else if (offIsBlock) return Math.min(configMax, off.getCount());
-            else if (!main.isEmpty()) return Math.min(configMax, main.getCount());
         }
         return configMax;
     }
 
-    /**
-     * 核心判定：繼承微觀相對座標，保證台階、樓梯、方向方塊及實體碰撞對「每一個方塊」都完全正確
-     */
     public static boolean canPlaceAt(Level level, BlockPos pos, Player player, Direction clickedFace, Vec3 relativeOffset) {
         if (!level.isLoaded(pos)) return false;
         BlockState currentState = level.getBlockState(pos);
@@ -54,12 +49,14 @@ public class ChainSelector {
         ItemStack main = player.getMainHandItem();
         ItemStack off = player.getOffhandItem();
         ItemStack stack = (!main.isEmpty() && main.getItem() instanceof BlockItem) ? main : off;
-        if (!(stack.getItem() instanceof BlockItem blockItem)) return false;
+
+        if (!(stack.getItem() instanceof BlockItem blockItem)) {
+            return currentState.canBeReplaced();
+        }
 
         InteractionHand hand = (stack == main) ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
         Direction face = (clickedFace == null) ? Direction.UP : clickedFace;
 
-        // 將第一顆方塊命中點的微觀相對座標 (0.0~1.0) 映射至當前方塊
         Vec3 clickPos = (relativeOffset != null)
                 ? Vec3.atLowerCornerOf(pos).add(relativeOffset)
                 : Vec3.atCenterOf(pos);
@@ -67,23 +64,19 @@ public class ChainSelector {
         BlockHitResult hitResult = new BlockHitResult(clickPos, face, pos, false);
         BlockPlaceContext ctx = new BlockPlaceContext(player, hand, stack, hitResult);
 
-        // 1. 基礎可替換性判定 (例如空氣、水、高草，或同種半磚向上合併)
         if (!currentState.canBeReplaced(ctx)) {
             return false;
         }
 
-        // 2. 獲取該方塊放置後的實際狀態 (樓梯正反、原木朝向等)
         BlockState placementState = blockItem.getBlock().getStateForPlacement(ctx);
         if (placementState == null) {
             return false;
         }
 
-        // 3. 檢查生存依賴 (防止紅石、門、火把在沒有地基的情況下憑空放置後瞬間破裂)
         if (!placementState.canSurvive(level, pos)) {
             return false;
         }
 
-        // 4. 實體碰撞箱檢查 (防止方塊放置在玩家自身或生物身體內造成卡住窒息)
         CollisionContext collisionContext = (player != null) ? CollisionContext.of(player) : CollisionContext.empty();
         return level.isUnobstructed(placementState, pos, collisionContext);
     }

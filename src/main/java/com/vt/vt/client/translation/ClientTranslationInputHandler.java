@@ -1,4 +1,4 @@
-package com.vt.vt.client;
+package com.vt.vt.client.translation;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.datafixers.util.Either;

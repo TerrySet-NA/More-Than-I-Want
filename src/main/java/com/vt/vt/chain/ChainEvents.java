@@ -3,26 +3,39 @@ package com.vt.vt.chain;
 import com.vt.vt.VTMod;
 import com.vt.vt.config.ConfigCommon;
 import com.vt.vt.network.NetworkHandler;
-import com.vt.vt.network.PacketSpawnParticles;
+import com.vt.vt.network.PacketChainFeedback;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.stats.Stats;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.common.util.BlockSnapshot;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
@@ -31,8 +44,13 @@ import net.neoforged.neoforge.network.PacketDistributor;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @EventBusSubscriber(modid = VTMod.MODID)
 public class ChainEvents {
@@ -42,6 +60,9 @@ public class ChainEvents {
     private static final ThreadLocal<List<ItemStack>> COLLECTED_ITEMS = ThreadLocal.withInitial(ArrayList::new);
     private static final ThreadLocal<Integer> COLLECTED_XP = ThreadLocal.withInitial(() -> 0);
 
+    // 防止第三方模組（自定義右鍵封包與原版封包並發）或主副手雙重事件在同一 Tick 觸發兩次連鎖放置
+    private static final Map<UUID, Long> LAST_CHAIN_RIGHT_CLICK_TICK = new ConcurrentHashMap<>();
+
     @SubscribeEvent
     public static void onBreakSpeed(PlayerEvent.BreakSpeed event) {
         if (event.getEntity() == null) return;
@@ -50,25 +71,34 @@ public class ChainEvents {
         
         BlockPos startPos = event.getPosition().orElse(null);
         if (startPos == null) return;
-        
-        Set<BlockPos> connectedBlocks = Collections.emptySet();
+
+        BlockState startState = event.getState();
+        Set<BlockPos> targetBlocks = Collections.emptySet();
         
         if (level.isClientSide()) {
-            if (com.vt.vt.client.ClientChainInputHandler.isActive && com.vt.vt.client.ClientChainInputHandler.currentMode.isMine()) {
-                connectedBlocks = com.vt.vt.client.ClientVisuals.cachedBlocks;
+            if (com.vt.vt.client.chain.ClientChainInputHandler.isActive) {
+                ChainMode mode = com.vt.vt.client.chain.ClientChainInputHandler.currentMode;
+                Set<BlockPos> cached = com.vt.vt.client.chain.ClientVisuals.cachedBlocks;
+                if (mode.isMine()) {
+                    targetBlocks = cached;
+                } else if (mode.isPlace() && startState.canBeReplaced()) {
+                    targetBlocks = filterReplaceableNonAir(level, cached, startPos);
+                }
             }
         } else {
             NetworkHandler.PlayerChainState state = NetworkHandler.SERVER_STATES.get(player.getUUID());
-            if (state != null && state.isActive() && state.mode().isMine()) {
-                if (state.cachedTarget() != null && state.cachedTarget().equals(startPos) && state.cachedShape() != null) {
-                    connectedBlocks = state.cachedShape();
+            if (state != null && state.isActive() && state.cachedTarget() != null && state.cachedTarget().equals(startPos) && state.cachedShape() != null) {
+                if (state.mode().isMine()) {
+                    targetBlocks = state.cachedShape();
+                } else if (state.mode().isPlace() && startState.canBeReplaced()) {
+                    targetBlocks = filterReplaceableNonAir(level, state.cachedShape(), startPos);
                 }
             }
         }
 
-        if (!connectedBlocks.isEmpty()) {
+        if (!targetBlocks.isEmpty()) {
             float maxHardness = 0.0f;
-            for (BlockPos p : connectedBlocks) {
+            for (BlockPos p : targetBlocks) {
                 if (level.isLoaded(p)) {
                     float h = level.getBlockState(p).getDestroySpeed(level, p);
                     if (h > maxHardness) maxHardness = h;
@@ -79,11 +109,11 @@ public class ChainEvents {
                 float baseMult = ConfigCommon.BASE_TIME_MULTIPLIER.get().floatValue();
                 float perBlockMult = ConfigCommon.PER_BLOCK_TIME_MULTIPLIER.get().floatValue();
                 
-                int extraBlocks = Math.max(0, connectedBlocks.size() - 1);
+                int extraBlocks = Math.max(0, targetBlocks.size() - 1);
                 float targetHardness = (maxHardness * baseMult) + (maxHardness * perBlockMult * extraBlocks);
                 targetHardness = Math.max(0.001F, targetHardness);
                 
-                float currentHardness = event.getState().getDestroySpeed(level, startPos);
+                float currentHardness = startState.getDestroySpeed(level, startPos);
                 event.setNewSpeed(event.getNewSpeed() * (currentHardness / targetHardness));
             }
         }
@@ -94,14 +124,37 @@ public class ChainEvents {
         if (!IS_SIMULATING.get()) return;
         BlockPos currentPos = CURRENT_TARGET_POS.get();
         if (currentPos == null) return;
-        if (event.getEntity().position().distanceToSqr(Vec3.atCenterOf(currentPos)) > 16.0) return;
+        if (event.getEntity().position().distanceToSqr(Vec3.atCenterOf(currentPos)) > 1024.0) return;
 
         if (event.getEntity() instanceof ItemEntity itemEntity) {
             event.setCanceled(true);
-            COLLECTED_ITEMS.get().add(itemEntity.getItem().copy());
-        } else if (event.getEntity() instanceof ExperienceOrb xpOrb) {
+            addAndMergeCollectedItem(itemEntity.getItem().copy());
+        } else if (event.getEntity().getType() == EntityType.EXPERIENCE_ORB && event.getEntity() instanceof ExperienceOrb xpOrb) {
             event.setCanceled(true);
             COLLECTED_XP.set(COLLECTED_XP.get() + xpOrb.getValue());
+        }
+    }
+
+    private static void addAndMergeCollectedItem(ItemStack incoming) {
+        if (incoming.isEmpty()) return;
+        List<ItemStack> collected = COLLECTED_ITEMS.get();
+
+        for (ItemStack existing : collected) {
+            if (existing.getCount() < existing.getMaxStackSize()
+                    && ItemStack.isSameItemSameComponents(existing, incoming)) {
+                int space = existing.getMaxStackSize() - existing.getCount();
+                int toTransfer = Math.min(space, incoming.getCount());
+                existing.grow(toTransfer);
+                incoming.shrink(toTransfer);
+                if (incoming.isEmpty()) {
+                    return;
+                }
+            }
+        }
+
+        while (!incoming.isEmpty()) {
+            int splitCount = Math.min(incoming.getCount(), incoming.getMaxStackSize());
+            collected.add(incoming.split(splitCount));
         }
     }
 
@@ -111,21 +164,72 @@ public class ChainEvents {
         if (!(event.getPlayer() instanceof ServerPlayer player)) return;
 
         NetworkHandler.PlayerChainState state = NetworkHandler.SERVER_STATES.get(player.getUUID());
-        if (state == null || !state.isActive() || state.mode().isPlace()) return;
+        if (state == null || !state.isActive()) return;
+
+        BlockPos startPos = event.getPos().immutable();
+        Level level = (Level) event.getLevel();
+        BlockState startState = level.getBlockState(startPos);
+        if (startState.isAir()) return;
+
+        if (state.cachedTarget() == null || !state.cachedTarget().equals(startPos)) {
+            return;
+        }
+
+        if (state.mode().isPlace()) {
+            if (!startState.canBeReplaced()) {
+                return;
+            }
+
+            Set<BlockPos> rawShape;
+            if (state.cachedShape() != null && !state.cachedShape().isEmpty()) {
+                rawShape = state.cachedShape();
+            } else {
+                int serverMax = ConfigCommon.MAX_CHAIN_BLOCKS.get();
+                int maxCount = ChainSelector.getEffectiveMaxCount(player, state.mode(), state.clientMaxCount(), serverMax, state.preventToolBreak());
+                rawShape = ChainSelector.selectBlocks(level, player, startPos, null, state.mode(), maxCount, state.dx(), state.dy(), state.dz());
+            }
+
+            Set<BlockPos> replaceableBlocks = filterReplaceableNonAir(level, rawShape, startPos);
+            if (replaceableBlocks.isEmpty()) return;
+
+            event.setCanceled(true);
+            executeChainMine(level, player, startPos, replaceableBlocks, state.mode(), state.preventToolBreak());
+            return;
+        }
 
         event.setCanceled(true);
-        BlockPos startPos = event.getPos();
         Set<BlockPos> connectedBlocks;
 
-        if (state.cachedTarget() != null && state.cachedTarget().equals(startPos) && state.cachedShape() != null) {
+        if (state.cachedShape() != null && !state.cachedShape().isEmpty()) {
             connectedBlocks = state.cachedShape();
         } else {
             int serverMax = ConfigCommon.MAX_CHAIN_BLOCKS.get();
             int maxCount = ChainSelector.getEffectiveMaxCount(player, state.mode(), state.clientMaxCount(), serverMax, state.preventToolBreak());
-            connectedBlocks = ChainSelector.selectBlocks((Level) event.getLevel(), player, startPos, null, state.mode(), maxCount, state.dx(), state.dy(), state.dz());
+            connectedBlocks = ChainSelector.selectBlocks(level, player, startPos, null, state.mode(), maxCount, state.dx(), state.dy(), state.dz());
         }
 
-        executeChainMine((Level) event.getLevel(), player, startPos, connectedBlocks, state.mode(), state.preventToolBreak());
+        executeChainMine(level, player, startPos, connectedBlocks, state.mode(), state.preventToolBreak());
+    }
+
+    private static Set<BlockPos> filterReplaceableNonAir(Level level, Set<BlockPos> shape, BlockPos startPos) {
+        Set<BlockPos> filtered = new LinkedHashSet<>();
+        if (level.isLoaded(startPos)) {
+            BlockState startState = level.getBlockState(startPos);
+            if (!startState.isAir() && startState.canBeReplaced()) {
+                filtered.add(startPos);
+            }
+        }
+        if (shape != null) {
+            for (BlockPos pos : shape) {
+                if (level.isLoaded(pos)) {
+                    BlockState s = level.getBlockState(pos);
+                    if (!s.isAir() && s.canBeReplaced()) {
+                        filtered.add(pos);
+                    }
+                }
+            }
+        }
+        return filtered;
     }
 
     @SubscribeEvent
@@ -134,20 +238,25 @@ public class ChainEvents {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
 
         NetworkHandler.PlayerChainState state = NetworkHandler.SERVER_STATES.get(player.getUUID());
-        // 核心：連鎖啟用時（無論挖掘模式或放置模式），均能觸發右鍵連鎖互動
         if (state == null || !state.isActive()) return;
 
         Level level = event.getLevel();
+        long currentTick = level.getGameTime();
+        Long lastTick = LAST_CHAIN_RIGHT_CLICK_TICK.get(player.getUUID());
+        if (lastTick != null && lastTick == currentTick) {
+            event.setCanceled(true);
+            event.setCancellationResult(InteractionResult.SUCCESS);
+            return;
+        }
+
         BlockHitResult hitResult = event.getHitVec();
         BlockPos startPos = hitResult.getBlockPos();
         Direction clickedFace = hitResult.getDirection();
         InteractionHand hand = event.getHand();
         BlockState blockState = level.getBlockState(startPos);
 
-        // 如果點到有介面的方塊（箱子、工作台、熔爐等），放行原版開啟選單
         if (blockState.getMenuProvider(level, startPos) != null || blockState.hasBlockEntity()) return;
 
-        // 計算命中點在方塊內的精準微觀座標 (0.0 ~ 1.0)
         Vec3 hitLoc = hitResult.getLocation();
         Vec3 relativeOffset = new Vec3(
             Mth.clamp(hitLoc.x - startPos.getX(), 0.0, 1.0),
@@ -164,19 +273,15 @@ public class ChainEvents {
             connectedBlocks = ChainSelector.selectBlocks(level, player, startPos, clickedFace, state.mode(), maxCount, state.dx(), state.dy(), state.dz(), relativeOffset);
         }
 
-        // 嘗試執行連鎖右鍵互動（放置方塊或工具連鎖互動）
         boolean handled = executeChainRightClick(level, player, startPos, hitResult, hand, connectedBlocks, state.mode(), state.preventToolBreak(), relativeOffset);
 
-        // 若操作成功，取消原版後續重複觸發；若此物品對此方塊無任何效果，絕不取消事件，放行原版吃食物/拉弓
         if (handled) {
+            LAST_CHAIN_RIGHT_CLICK_TICK.put(player.getUUID(), currentTick);
             event.setCanceled(true);
             event.setCancellationResult(InteractionResult.SUCCESS);
         }
     }
 
-    /**
-     * 右鍵專用連鎖執行器：全模式支援（包含挖掘模式工具互動與放置模式方塊放置）
-     */
     private static boolean executeChainRightClick(Level level, ServerPlayer player, BlockPos startPos, BlockHitResult originalHit, InteractionHand hand, Set<BlockPos> connectedBlocks, ChainMode mode, boolean preventToolBreak, Vec3 relativeOffset) {
         if (connectedBlocks.isEmpty()) return false;
 
@@ -187,31 +292,60 @@ public class ChainEvents {
         Direction face = originalHit.getDirection();
         boolean isInside = originalHit.isInside();
 
-        // 1. 先在模擬模式下嘗試第一顆方塊
-        BlockPos firstPos = connectedBlocks.iterator().next();
-        Vec3 firstHitVec = Vec3.atLowerCornerOf(firstPos).add(relativeOffset);
-        BlockHitResult firstHit = new BlockHitResult(firstHitVec, face, firstPos, isInside);
+        boolean isBlockItem = initialStack.getItem() instanceof BlockItem;
+        Block targetBlock = isBlockItem ? ((BlockItem) initialStack.getItem()).getBlock() : null;
+
+        Map<BlockPos, BlockState> preSnapshot = new HashMap<>();
+        if (isBlockItem) {
+            if (level.isLoaded(startPos)) preSnapshot.put(startPos, level.getBlockState(startPos));
+            for (Direction dir : Direction.values()) {
+                BlockPos adj = startPos.relative(dir);
+                if (level.isLoaded(adj)) preSnapshot.put(adj, level.getBlockState(adj));
+            }
+        }
 
         IS_SIMULATING.set(true);
+        CURRENT_TARGET_POS.set(startPos);
         InteractionResult firstResult;
         try {
-            firstResult = player.gameMode.useItemOn(player, level, initialStack, hand, firstHit);
+            firstResult = player.gameMode.useItemOn(player, level, initialStack, hand, originalHit);
         } finally {
+            CURRENT_TARGET_POS.set(null);
             IS_SIMULATING.set(false);
         }
 
-        // 若第一顆方塊完全不消耗動作（代表物品對該方塊無右鍵效果），直接退出，不攔截原版
         if (!firstResult.consumesAction()) {
             return false;
         }
 
-        // 2. 第一顆成功！將該右鍵互動重複套用到集合中其餘的所有方塊上
+        BlockPos actualPlacedPos = null;
+        BlockState templateState = null;
+
+        if (isBlockItem && targetBlock != null) {
+            for (Map.Entry<BlockPos, BlockState> entry : preSnapshot.entrySet()) {
+                BlockPos checkPos = entry.getKey();
+                BlockState preState = entry.getValue();
+                if (!level.isLoaded(checkPos)) continue;
+                BlockState postState = level.getBlockState(checkPos);
+
+                if (postState.is(targetBlock) && !postState.equals(preState)) {
+                    actualPlacedPos = checkPos;
+                    templateState = postState;
+                    break;
+                }
+            }
+        }
+
+        boolean isBlockPlaceConfirmed = (actualPlacedPos != null && templateState != null && targetBlock != null);
+        BlockPos expectedFirstPos = connectedBlocks.iterator().next();
+        BlockPos alignmentShift = isBlockPlaceConfirmed ? actualPlacedPos.subtract(expectedFirstPos) : BlockPos.ZERO;
+
         IS_SIMULATING.set(true);
         try {
             boolean isFirst = true;
-            for (BlockPos targetPos : connectedBlocks) {
+            for (BlockPos rawTargetPos : connectedBlocks) {
                 if (isFirst) {
-                    isFirst = false; // 第一顆已執行完畢，跳過
+                    isFirst = false;
                     continue;
                 }
 
@@ -219,14 +353,24 @@ public class ChainEvents {
                 if (currentStack.isEmpty()) break;
                 if (mode.isMine() && isToolBroken(currentStack, preventToolBreak)) break;
 
+                BlockPos targetPos = isBlockPlaceConfirmed ? rawTargetPos.offset(alignmentShift) : rawTargetPos;
+                if (isBlockPlaceConfirmed && targetPos.equals(actualPlacedPos)) {
+                    continue;
+                }
+
                 CURRENT_TARGET_POS.set(targetPos);
 
-                Vec3 simLocation = Vec3.atLowerCornerOf(targetPos).add(relativeOffset);
-                BlockHitResult simulatedHit = new BlockHitResult(simLocation, face, targetPos, isInside);
-
-                InteractionResult result = player.gameMode.useItemOn(player, level, currentStack, hand, simulatedHit);
-                if (!result.consumesAction()) {
-                    continue;
+                if (isBlockPlaceConfirmed) {
+                    if (!placeWithTemplateState(level, player, hand, currentStack, targetPos, face, relativeOffset, templateState)) {
+                        continue;
+                    }
+                } else {
+                    Vec3 simLocation = Vec3.atLowerCornerOf(targetPos).add(relativeOffset);
+                    BlockHitResult simulatedHit = new BlockHitResult(simLocation, face, targetPos, isInside);
+                    InteractionResult result = player.gameMode.useItemOn(player, level, currentStack, hand, simulatedHit);
+                    if (!result.consumesAction()) {
+                        continue;
+                    }
                 }
             }
         } finally {
@@ -237,9 +381,81 @@ public class ChainEvents {
         return true;
     }
 
-    /**
-     * 左鍵破壞專用連鎖執行器
-     */
+    private static boolean placeWithTemplateState(Level level, ServerPlayer player, InteractionHand hand, ItemStack stack, BlockPos targetPos, Direction face, Vec3 relativeOffset, BlockState templateState) {
+        if (!level.isLoaded(targetPos)) return false;
+
+        Vec3 simLocation = Vec3.atLowerCornerOf(targetPos).add(relativeOffset);
+        BlockHitResult simulatedHit = new BlockHitResult(simLocation, face, targetPos, false);
+        BlockPlaceContext placeContext = new BlockPlaceContext(player, hand, stack, simulatedHit);
+
+        BlockState existingState = level.getBlockState(targetPos);
+        if (!existingState.canBeReplaced(placeContext)) {
+            return false;
+        }
+
+        if (existingState.is(templateState.getBlock())) {
+            InteractionResult mergeResult = player.gameMode.useItemOn(player, level, stack, hand, simulatedHit);
+            return mergeResult.consumesAction();
+        }
+
+        BlockState stateToPlace = templateState;
+
+        if (stateToPlace.getBlock() instanceof SlabBlock && stateToPlace.hasProperty(BlockStateProperties.SLAB_TYPE)) {
+            if (stateToPlace.getValue(BlockStateProperties.SLAB_TYPE) == SlabType.DOUBLE) {
+                BlockState singleSlab = stateToPlace.getBlock().getStateForPlacement(placeContext);
+                if (singleSlab != null) {
+                    stateToPlace = singleSlab;
+                }
+            } else if (face == Direction.UP && Math.abs(relativeOffset.y - 0.5) < 1e-4) {
+                stateToPlace = stateToPlace.setValue(BlockStateProperties.SLAB_TYPE, SlabType.TOP);
+            }
+        }
+
+        if (stateToPlace.hasProperty(BlockStateProperties.WATERLOGGED)) {
+            boolean isWater = level.getFluidState(targetPos).getType() == Fluids.WATER;
+            stateToPlace = stateToPlace.setValue(BlockStateProperties.WATERLOGGED, isWater);
+        }
+
+        if (!stateToPlace.canSurvive(level, targetPos)) {
+            return false;
+        }
+
+        CollisionContext collisionContext = CollisionContext.of(player);
+        if (!level.isUnobstructed(stateToPlace, targetPos, collisionContext)) {
+            return false;
+        }
+
+        BlockSnapshot snapshot = BlockSnapshot.create(level.dimension(), level, targetPos);
+        if (!level.setBlock(targetPos, stateToPlace, 11)) {
+            return false;
+        }
+
+        if (NeoForge.EVENT_BUS.post(new BlockEvent.EntityPlaceEvent(snapshot, level.getBlockState(targetPos.below()), player)).isCanceled()) {
+            snapshot.restore(Block.UPDATE_ALL);
+            return false;
+        }
+
+        BlockState placedState = level.getBlockState(targetPos);
+        placedState.getBlock().setPlacedBy(level, targetPos, placedState, player, stack);
+
+        if (!player.getAbilities().instabuild) {
+            stack.shrink(1);
+        }
+        player.awardStat(Stats.ITEM_USED.get(stack.getItem()));
+
+        SoundType soundType = placedState.getSoundType(level, targetPos, player);
+        level.playSound(
+                null,
+                targetPos,
+                soundType.getPlaceSound(),
+                SoundSource.BLOCKS,
+                (soundType.getVolume() + 1.0F) / 2.0F,
+                soundType.getPitch() * 0.8F
+        );
+
+        return true;
+    }
+
     private static void executeChainMine(Level level, ServerPlayer player, BlockPos startPos, Set<BlockPos> connectedBlocks, ChainMode mode, boolean preventToolBreak) {
         IS_SIMULATING.set(true);
         COLLECTED_ITEMS.get().clear();
@@ -247,6 +463,7 @@ public class ChainEvents {
 
         List<BlockPos> brokenBlocks = new ArrayList<>();
         int stateId = 0;
+        BlockPos dropAnchorPos = startPos.immutable();
 
         try {
             for (BlockPos targetPos : connectedBlocks) {
@@ -256,29 +473,28 @@ public class ChainEvents {
                 CURRENT_TARGET_POS.set(targetPos);
 
                 BlockState targetState = level.getBlockState(targetPos);
+                if (targetState.isAir()) continue;
                 if (stateId == 0) stateId = Block.getId(targetState);
-                if (!targetPos.equals(startPos)) brokenBlocks.add(targetPos);
+                if (!targetPos.equals(dropAnchorPos)) brokenBlocks.add(targetPos);
 
                 player.gameMode.destroyBlock(targetPos);
             }
         } finally {
             CURRENT_TARGET_POS.set(null);
 
-            // 飢餓度消耗
             if (connectedBlocks.size() > 1 && !player.isCreative()) {
                 int extraBlocks = connectedBlocks.size() - 1;
                 float exhaustMult = ConfigCommon.EXHAUSTION_MULTIPLIER.get().floatValue();
                 player.causeFoodExhaustion(0.005F * extraBlocks * Math.max(0.0F, exhaustMult));
             }
 
-            // 廣播連鎖粒子效果
             if (!brokenBlocks.isEmpty() && level instanceof ServerLevel sl) {
-                PacketSpawnParticles packet = new PacketSpawnParticles(brokenBlocks, stateId);
-                PacketDistributor.sendToPlayersTrackingChunk(sl, new ChunkPos(startPos), packet);
+                PacketChainFeedback packet = new PacketChainFeedback(dropAnchorPos, brokenBlocks, stateId);
+                PacketDistributor.sendToPlayersTrackingChunk(sl, new ChunkPos(dropAnchorPos), packet);
             }
 
             if (level instanceof ServerLevel serverLevel) {
-                flushCollectedDrops(serverLevel, startPos);
+                flushCollectedDrops(serverLevel, dropAnchorPos);
             }
             IS_SIMULATING.set(false);
         }
@@ -291,17 +507,19 @@ public class ChainEvents {
     }
 
     private static void flushCollectedDrops(ServerLevel level, BlockPos spawnPos) {
-        List<ItemStack> rawItems = COLLECTED_ITEMS.get();
+        List<ItemStack> mergedItems = COLLECTED_ITEMS.get();
         int totalXp = COLLECTED_XP.get();
-        Vec3 dropPos = Vec3.atCenterOf(spawnPos);
+        Vec3 dropPos = new Vec3(spawnPos.getX() + 0.5, spawnPos.getY() + 0.5, spawnPos.getZ() + 0.5);
 
-        if (!rawItems.isEmpty()) {
-            for (ItemStack stack : rawItems) {
+        if (!mergedItems.isEmpty()) {
+            for (ItemStack stack : mergedItems) {
+                if (stack.isEmpty()) continue;
                 ItemEntity itemEntity = new ItemEntity(level, dropPos.x, dropPos.y, dropPos.z, stack);
+                itemEntity.setDeltaMovement(Vec3.ZERO);
                 itemEntity.setDefaultPickUpDelay();
                 level.addFreshEntity(itemEntity);
             }
-            rawItems.clear();
+            mergedItems.clear();
         }
         if (totalXp > 0) {
             ExperienceOrb.award(level, dropPos, totalXp);
