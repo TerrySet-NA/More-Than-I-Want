@@ -286,13 +286,13 @@ public class ChainEvents {
         if (connectedBlocks.isEmpty()) return false;
 
         ItemStack initialStack = player.getItemInHand(hand);
-        if (initialStack.isEmpty()) return false;
-        if (mode.isMine() && isToolBroken(initialStack, preventToolBreak)) return false;
+        boolean startedWithItem = !initialStack.isEmpty();
+        if (startedWithItem && mode.isMine() && isToolBroken(initialStack, preventToolBreak)) return false;
 
         Direction face = originalHit.getDirection();
         boolean isInside = originalHit.isInside();
 
-        boolean isBlockItem = initialStack.getItem() instanceof BlockItem;
+        boolean isBlockItem = startedWithItem && (initialStack.getItem() instanceof BlockItem);
         Block targetBlock = isBlockItem ? ((BlockItem) initialStack.getItem()).getBlock() : null;
 
         Map<BlockPos, BlockState> preSnapshot = new HashMap<>();
@@ -303,6 +303,10 @@ public class ChainEvents {
                 if (level.isLoaded(adj)) preSnapshot.put(adj, level.getBlockState(adj));
             }
         }
+
+        COLLECTED_ITEMS.get().clear();
+        COLLECTED_XP.set(0);
+        BlockPos dropAnchorPos = startPos.immutable();
 
         IS_SIMULATING.set(true);
         CURRENT_TARGET_POS.set(startPos);
@@ -315,6 +319,9 @@ public class ChainEvents {
         }
 
         if (!firstResult.consumesAction()) {
+            if (level instanceof ServerLevel serverLevel) {
+                flushCollectedDrops(serverLevel, dropAnchorPos);
+            }
             return false;
         }
 
@@ -350,8 +357,9 @@ public class ChainEvents {
                 }
 
                 ItemStack currentStack = player.getItemInHand(hand);
-                if (currentStack.isEmpty()) break;
-                if (mode.isMine() && isToolBroken(currentStack, preventToolBreak)) break;
+                // 只有一開始拿著物品且中途消耗光時才停止；若一開始就是空手（如空手右鍵收成農作物），則繼續執行所有目標格
+                if (startedWithItem && currentStack.isEmpty()) break;
+                if (startedWithItem && mode.isMine() && isToolBroken(currentStack, preventToolBreak)) break;
 
                 BlockPos targetPos = isBlockPlaceConfirmed ? rawTargetPos.offset(alignmentShift) : rawTargetPos;
                 if (isBlockPlaceConfirmed && targetPos.equals(actualPlacedPos)) {
@@ -375,6 +383,9 @@ public class ChainEvents {
             }
         } finally {
             CURRENT_TARGET_POS.set(null);
+            if (level instanceof ServerLevel serverLevel) {
+                flushCollectedDrops(serverLevel, dropAnchorPos);
+            }
             IS_SIMULATING.set(false);
         }
 
