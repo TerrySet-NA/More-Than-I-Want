@@ -32,12 +32,36 @@ runs {
         systemProperty 'forge.logging.markers', 'REGISTRIES'
         systemProperty 'forge.logging.console.level', 'debug'
         modSource project.sourceSets.main
+
+        // 統一在所有測試環境解鎖 Java 21 深度反射（供 ModMemoryProfiler 掃描 java.base 容器）
+        jvmArguments.addAll(
+                '--add-opens', 'java.base/java.lang=ALL-UNNAMED',
+                '--add-opens', 'java.base/java.util=ALL-UNNAMED',
+                '--add-opens', 'java.base/java.util.concurrent=ALL-UNNAMED',
+                '--add-opens', 'java.base/java.nio=ALL-UNNAMED'
+        )
     }
 
-    client { systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id }
-    server { systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id; argument '--nogui' }
-    gameTestServer { systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id }
-    data { arguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath() }
+    client {
+        systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        // 客戶端測試記憶體配置
+        jvmArguments.addAll('-Xmx6G', '-Xms2G')
+    }
+
+    server {
+        systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        argument '--nogui'
+        // 伺服端測試記憶體配置
+        jvmArguments.addAll('-Xmx4G', '-Xms2G')
+    }
+
+    gameTestServer {
+        systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+    }
+
+    data {
+        arguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
+    }
 }
 
 configurations {

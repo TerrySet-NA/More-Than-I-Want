@@ -60,7 +60,6 @@ public class ChainEvents {
     private static final ThreadLocal<List<ItemStack>> COLLECTED_ITEMS = ThreadLocal.withInitial(ArrayList::new);
     private static final ThreadLocal<Integer> COLLECTED_XP = ThreadLocal.withInitial(() -> 0);
 
-    // 防止第三方模組（自定義右鍵封包與原版封包並發）或主副手雙重事件在同一 Tick 觸發兩次連鎖放置
     private static final Map<UUID, Long> LAST_CHAIN_RIGHT_CLICK_TICK = new ConcurrentHashMap<>();
 
     @SubscribeEvent
@@ -344,20 +343,26 @@ public class ChainEvents {
         }
 
         boolean isBlockPlaceConfirmed = (actualPlacedPos != null && templateState != null && targetBlock != null);
-        BlockPos expectedFirstPos = connectedBlocks.iterator().next();
-        BlockPos alignmentShift = isBlockPlaceConfirmed ? actualPlacedPos.subtract(expectedFirstPos) : BlockPos.ZERO;
+        // 以原版理論起點（startPos 若可替換則為 startPos，否則為 startPos.relative(face)）作為基準
+        // 只要實際落點本身就在線框內，偏移量為 ZERO（絕不破壞線框座標）；僅當第三方模組改寫點擊面把落點移出線框外時才套用 ±1 格面修正
+        BlockPos vanillaFirstPos = (preSnapshot.containsKey(startPos) && preSnapshot.get(startPos).canBeReplaced())
+                ? startPos
+                : startPos.relative(face);
+        BlockPos alignmentShift = (isBlockPlaceConfirmed && !connectedBlocks.contains(actualPlacedPos))
+                ? actualPlacedPos.subtract(vanillaFirstPos)
+                : BlockPos.ZERO;
 
         IS_SIMULATING.set(true);
         try {
             boolean isFirst = true;
             for (BlockPos rawTargetPos : connectedBlocks) {
-                if (isFirst) {
+                if (!isBlockPlaceConfirmed && isFirst) {
                     isFirst = false;
                     continue;
                 }
+                isFirst = false;
 
                 ItemStack currentStack = player.getItemInHand(hand);
-                // 只有一開始拿著物品且中途消耗光時才停止；若一開始就是空手（如空手右鍵收成農作物），則繼續執行所有目標格
                 if (startedWithItem && currentStack.isEmpty()) break;
                 if (startedWithItem && mode.isMine() && isToolBroken(currentStack, preventToolBreak)) break;
 
